@@ -1,4 +1,127 @@
 # FinReason
 
-A small tool-using LLM agent for short-horizon equities forecasting, with a
-backtest-style evaluation harness.
+A small Flask app that runs a tool-using LLM agent to produce a calibrated,
+short-horizon equities forecast — and a backtest-style eval harness that
+scores the agent against a heuristic baseline on randomly sampled
+point-in-time dates.
+
+The project is deliberately compact. Its goal is to be a tight demonstration
+of three things the role description asks for:
+
+1. **Reasoning + tool use** — an agent that calls a real action surface over
+   data, not a single-shot prompt.
+2. **Multimodal inputs** — the same agent reasons over numerical
+   time-series (price stats, technicals, returns distribution) and text
+   (news headlines).
+3. **Rigorous evaluation** — point-in-time data, a calibrated probabilistic
+   output, Brier score for calibration, hit rate for accuracy, and a
+   signal-weighted Sharpe — with a transparent heuristic baseline running
+   on identical inputs so the comparison is honest.
+
+---
+
+## Why these design choices
+
+**Point-in-time discipline.** Every tool takes an explicit `as_of` date and
+slices data strictly to what was knowable at that close. This is the single
+invariant that makes the eval meaningful instead of a lookahead-biased toy.
+It also lets the eval harness *replay* the agent at random historical dates
+with the same code path used live.
+
+**Calibrated probabilistic output.** The agent emits a Pydantic-validated
+`Forecast` containing `p_up ∈ [0, 1]` rather than a bare up/down call. That
+unlocks **Brier score** as a primary metric, which rewards calibration over
+overconfidence — a useful pressure on the prompt.
+
+**A heuristic baseline alongside the LLM, plus sanity baselines.** A
+deterministic rule-based agent (`HeuristicAgent`) uses the *same* tools
+and produces the *same* schema. Every eval also reports two cheap
+controls — `ConstantAgent` (p_up=0.5, the Brier floor at 0.25) and
+`DriftAgent` (empirical up-day rate over the lookback) — so a reviewer
+can see at a glance whether the heuristic itself adds signal before
+asking whether the LLM beats the heuristic. This also means the app runs
+end-to-end without an API key.
+
+**Tools return small structured dicts.** Compact JSON makes the LLM
+function-calling loop cheap, makes traces readable, and means the baseline
+can consume tool outputs the same way the LLM does.
+
+**Bounded agent loop.** The LLM agent has an explicit step budget and a
+fallback neutral forecast if it ever blows it. The eval harness will never
+crash on a single bad run — it just skips it and keeps going.
+
+---
+
+## Running it
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+
+# Optional: copy and edit
+cp .env.example .env
+
+python app.py                      # dev server on :8000
+# or
+gunicorn app:app --bind 0.0.0.0:8000
+```
+
+Open <http://localhost:8000>. Two pages:
+
+- **Analyze** — enter a ticker (and optional `as_of`), see the forecast
+  and the full reasoning + tool-call trace.
+- **Evaluate** — run a backtest-style eval across a set of tickers and
+  see the LLM agent vs. the heuristic baseline side by side.
+
+### Modes
+
+The app picks an agent via `AGENT_MODE` (or the request body):
+
+| mode | behavior |
+| --- | --- |
+| `llm` | OpenAI function-calling (requires `OPENAI_API_KEY`) |
+| `heuristic` | deterministic baseline, no network calls beyond market data |
+| `demo` (default) | LLM if a key is set, otherwise heuristic |
+
+This means a reviewer can clone, `pip install`, and run **without ever
+touching a config file** — they will see the full app and a real eval,
+just using the baseline agent.
+
+---
+
+## Layout
+
+```
+app.py                      Flask app + JSON API
+finreason/
+  data.py                   point-in-time-safe yfinance access (cached)
+  tools.py                  the agent's action surface
+  schema.py                 Forecast (Pydantic)
+  agent.py                  LLMAgent, HeuristicAgent, factory
+  eval.py                   backtest-style eval harness
+templates/                  index.html, evaluate.html
+static/style.css            minimal modern UI
+requirements.txt
+Procfile                    gunicorn entrypoint for deploys
+```
+
+---
+
+## Eval metrics, briefly
+
+- **hit_rate** — directional accuracy on calls where `|p_up − 0.5| > 0`.
+- **brier** — mean `(p_up − y)²` with `y ∈ {0,1}`. *Lower is better.*
+  A model that always predicts 0.5 scores 0.25; a perfect calibrated
+  oracle scores 0.
+- **mean_signed_return_pct** — average realized return times the sign of
+  the call. Crude but interpretable.
+- **sharpe_signal** — annualized Sharpe of a strategy that takes position
+  weight `2·p_up − 1 ∈ [-1, 1]` and realizes the horizon return. This
+  rewards *calibration*, not just accuracy — a confident, correct call
+  contributes more than a hedged one. Treat as an eval lens, not a
+  tradable claim. Eval dates are sampled non-overlapping within a ticker
+  (gap ≥ `horizon_days`) so the i.i.d. assumption isn't grossly violated;
+  `std` uses `ddof=1`.
+- **brier_ci / hit_rate_ci** — 95% percentile-bootstrap CIs over scored
+  rows (2k iterations). These exist so that "0.235 vs 0.241" is visibly
+  noise and "0.20 vs 0.24" is visibly signal.
