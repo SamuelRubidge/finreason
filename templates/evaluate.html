@@ -130,8 +130,9 @@ function render(data) {
   (data.baselines || []).forEach(b => { html += summaryRow(b.agent, b, false); });
   html += `</tbody></table></div>
     <p class="small muted" style="margin-top:10px;">
-      Brier score: mean (p_up − y)². Lower is better; a constant 0.5 baseline scores 0.25.
-      CIs are percentile-bootstrap over scored rows (2k iters). Sharpe is for a
+      Brier and hit rate are computed only on directional forecasts (|p_up − 0.5| &gt; 0)
+      with a non-zero realized return; constant p_up=0.5 baselines show — here.
+      CIs are percentile-bootstrap over that scored subset (2k iters). Sharpe is for a
       position-sized strategy of weight (2·p_up − 1), annualized; treat as eval
       metric, not a tradable claim.
     </p>`;

@@ -8,8 +8,9 @@ true replay rather than a different code path.
 
 Metrics:
   - hit_rate              : fraction of correct directional calls.
-  - brier                 : mean (p_up - y)^2 where y in {0,1}.
-                            Lower is better; a constant 0.5 baseline scores 0.25.
+  - brier                 : mean (p_up - y)^2 where y in {0,1}, on the same
+                            directional, non-flat subset as hit_rate.
+                            Lower is better; constant p_up=0.5 -> null.
   - mean_signed_return    : average realized return * sign(p_up - 0.5).
   - sharpe_signal         : annualized Sharpe of a position-sized strategy
                             with weight (2*p_up - 1) in [-1, 1]. Rewards
@@ -168,8 +169,9 @@ def _bootstrap_ci(
 def _aggregate(rows: list[EvalRow], horizon_days: int) -> dict[str, Any]:
     """Compute the headline metrics (with bootstrap CIs) from scored rows.
 
-    Brier and hit-rate are computed over the same subset (rows with a
-    non-ambiguous realized direction). Earlier this was inconsistent:
+    Brier and hit-rate are computed over the same subset: directional
+    forecasts (|p_up - 0.5| > 0) with a non-ambiguous realized direction.
+    Earlier this was inconsistent:
     realized==0 was excluded from hit-rate via ``correct is None`` but
     silently labeled ``y=0`` for Brier, which slightly favored
     "down" calls. Excluding from both keeps the metric definitions

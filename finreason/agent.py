@@ -213,7 +213,12 @@ class HeuristicAgent:
 
 
 class ConstantAgent:
-    """Always predicts ``p_up = p`` (default 0.5). Brier floor at p=0.5 is 0.25."""
+    """Always predicts ``p_up = p`` (default 0.5).
+
+    Eval reports ``brier=null`` / ``hit_rate=null`` for this agent because
+    metrics are only computed on directional calls; use it as a control for
+    signed-return and Sharpe baselines.
+    """
 
     def __init__(self, p: float = 0.5):
         if not 0.0 <= p <= 1.0:

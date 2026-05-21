@@ -36,11 +36,11 @@ overconfidence — a useful pressure on the prompt.
 **A heuristic baseline alongside the LLM, plus sanity baselines.** A
 deterministic rule-based agent (`HeuristicAgent`) uses the *same* tools
 and produces the *same* schema. Every eval also reports two cheap
-controls — `ConstantAgent` (p_up=0.5, the Brier floor at 0.25) and
-`DriftAgent` (empirical up-day rate over the lookback) — so a reviewer
-can see at a glance whether the heuristic itself adds signal before
-asking whether the LLM beats the heuristic. This also means the app runs
-end-to-end without an API key.
+controls — `ConstantAgent` (always p_up=0.5; useful for signed-return
+and Sharpe baselines) and `DriftAgent` (empirical up-day rate over the
+lookback) — so a reviewer can see at a glance whether the heuristic
+itself adds signal before asking whether the LLM beats the heuristic.
+This also means the app runs end-to-end without an API key.
 
 **Tools return small structured dicts.** Compact JSON makes the LLM
 function-calling loop cheap, makes traces readable, and means the baseline
@@ -109,10 +109,14 @@ Procfile                    gunicorn entrypoint for deploys
 
 ## Eval metrics, briefly
 
-- **hit_rate** — directional accuracy on calls where `|p_up − 0.5| > 0`.
-- **brier** — mean `(p_up − y)²` with `y ∈ {0,1}`. *Lower is better.*
-  A model that always predicts 0.5 scores 0.25; a perfect calibrated
-  oracle scores 0.
+- **hit_rate** — directional accuracy on calls where `|p_up − 0.5| > 0`
+  and the realized return is non-zero (ambiguous flat moves are excluded).
+- **brier** — mean `(p_up − y)²` with `y ∈ {0,1}`, computed over the
+  *same* directional, non-flat subset as hit rate. *Lower is better.*
+  A perfect calibrated oracle scores 0. Agents that always predict
+  `p_up = 0.5` (e.g. `ConstantAgent`) score `null` here by design — the
+  theoretical Brier floor for a constant 0.5 predictor is 0.25, but we
+  only report Brier when the forecast takes a side.
 - **mean_signed_return_pct** — average realized return times the sign of
   the call. Crude but interpretable.
 - **sharpe_signal** — annualized Sharpe of a strategy that takes position
