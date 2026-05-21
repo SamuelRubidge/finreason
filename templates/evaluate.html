@@ -1,0 +1,163 @@
+{% extends "_base.html" %}
+{% block title %}FinReason — Evaluate{% endblock %}
+{% block content %}
+<section class="card">
+  <h1>Backtest-style evaluation</h1>
+  <p class="muted">
+    Samples random historical point-in-time dates for each ticker, replays the agent
+    against the data that was knowable at that moment, then scores the forecasts
+    against realized forward returns. The heuristic baseline runs the same protocol
+    on the same dates so the comparison is apples-to-apples.
+  </p>
+
+  <form id="eval-form" class="row" autocomplete="off">
+    <label>Tickers (comma-separated)
+      <input id="tickers" value="AAPL, MSFT, NVDA, JPM" />
+    </label>
+    <label>N per ticker
+      <input id="n" type="number" value="3" min="1" max="20" />
+    </label>
+    <label>Horizon (days)
+      <input id="horizon" type="number" value="5" min="1" max="30" />
+    </label>
+    <label>Seed
+      <input id="seed" type="number" value="0" />
+    </label>
+  </form>
+  <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; margin-top:14px;">
+    <p class="muted small" style="margin:0;">With the heuristic agent this finishes in seconds. With the LLM agent it scales with N × tickers.</p>
+    <button type="submit" form="eval-form">Run eval</button>
+  </div>
+</section>
+
+<section id="loading" class="card hidden" aria-hidden="true">
+  <h2>Replaying agent over sampled dates</h2>
+  <div class="skeleton">
+    <div class="skel-bar"></div>
+    <div class="skel-bar"></div>
+    <div class="skel-bar short"></div>
+    <div class="skel-bar tall"></div>
+  </div>
+</section>
+
+<section id="report" class="card hidden" aria-live="polite">
+  <h2>Report</h2>
+  <div id="summary"></div>
+
+  <h3 class="mt">Per-forecast rows</h3>
+  <div class="tablewrap">
+    <table id="rows-table">
+      <thead><tr>
+        <th>agent</th><th>as_of</th><th>ticker</th><th>direction</th>
+        <th>P(up)</th><th>expected %</th><th>realized %</th><th>correct</th>
+      </tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+</section>
+
+<section id="error" class="card error hidden" role="alert"></section>
+
+<script>
+const form = document.getElementById("eval-form");
+const reportEl = document.getElementById("report");
+const loadingEl = document.getElementById("loading");
+const errorEl = document.getElementById("error");
+
+form.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  reportEl.classList.add("hidden");
+  errorEl.classList.add("hidden");
+  loadingEl.classList.remove("hidden");
+
+  const tickers = document.getElementById("tickers").value
+    .split(",").map(s => s.trim().toUpperCase()).filter(Boolean);
+  const body = {
+    tickers,
+    n_per_ticker: parseInt(document.getElementById("n").value, 10),
+    horizon_days: parseInt(document.getElementById("horizon").value, 10),
+    seed: parseInt(document.getElementById("seed").value, 10),
+  };
+
+  const btn = document.querySelector("button[form='eval-form']");
+  btn.disabled = true; btn.textContent = "Running…";
+  try {
+    const r = await fetch("/api/evaluate", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(body),
+    });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error || "request failed");
+    render(data);
+  } catch (err) {
+    errorEl.textContent = err.message;
+    errorEl.classList.remove("hidden");
+  } finally {
+    loadingEl.classList.add("hidden");
+    btn.disabled = false; btn.textContent = "Run eval";
+  }
+});
+
+function fmtCI(ci, digits, suffix = "") {
+  if (!ci) return "";
+  return ` <span class="small muted">[${ci[0].toFixed(digits)}${suffix}, ${ci[1].toFixed(digits)}${suffix}]</span>`;
+}
+
+function summaryRow(label, r, isPrimary) {
+  const hitTxt = r.hit_rate === null ? "—" : (r.hit_rate*100).toFixed(1)+"%";
+  const hitCI = r.hit_rate_ci ? fmtCI([r.hit_rate_ci[0]*100, r.hit_rate_ci[1]*100], 1, "%") : "";
+  const brTxt = r.brier === null ? "—" : r.brier.toFixed(4);
+  const brCI = r.brier_ci ? fmtCI(r.brier_ci, 4) : "";
+  return `<tr${isPrimary ? ' class="primary-row"' : ''}>
+    <td>${isPrimary ? "<strong>"+label+"</strong>" : label}</td>
+    <td class="mono">${r.n_scored}/${r.n_runs}</td>
+    <td class="mono">${hitTxt}${hitCI}</td>
+    <td class="mono">${brTxt}${brCI}</td>
+    <td class="mono ${r.mean_signed_return_pct === null ? "" : r.mean_signed_return_pct >= 0 ? "good" : "bad"}">${r.mean_signed_return_pct === null ? "—" : r.mean_signed_return_pct.toFixed(3)+"%"}</td>
+    <td class="mono ${r.sharpe_signal === null ? "" : r.sharpe_signal >= 0 ? "good" : "bad"}">${r.sharpe_signal === null ? "—" : r.sharpe_signal.toFixed(2)}</td>
+  </tr>`;
+}
+
+function render(data) {
+  const sum = document.getElementById("summary");
+  let html = `<div class="tablewrap"><table class="summary">
+    <thead><tr>
+      <th>agent</th><th>scored/runs</th><th>hit rate (95% CI)</th>
+      <th>Brier ↓ (95% CI)</th><th>mean signed return</th><th>Sharpe (signal)</th>
+    </tr></thead><tbody>`;
+  html += summaryRow(data.primary.agent, data.primary, true);
+  (data.baselines || []).forEach(b => { html += summaryRow(b.agent, b, false); });
+  html += `</tbody></table></div>
+    <p class="small muted" style="margin-top:10px;">
+      Brier score: mean (p_up − y)². Lower is better; a constant 0.5 baseline scores 0.25.
+      CIs are percentile-bootstrap over scored rows (2k iters). Sharpe is for a
+      position-sized strategy of weight (2·p_up − 1), annualized; treat as eval
+      metric, not a tradable claim.
+    </p>`;
+  sum.innerHTML = html;
+
+  const tbody = document.querySelector("#rows-table tbody");
+  tbody.innerHTML = "";
+  const all = [];
+  data.primary.rows.forEach(r => all.push([data.primary.agent, r]));
+  (data.baselines || []).forEach(b => b.rows.forEach(r => all.push([b.agent, r])));
+  all.forEach(([agent, r]) => {
+    const tr = document.createElement("tr");
+    const corr = r.correct === null ? "—" : (r.correct ? "✓" : "✗");
+    const cls = r.correct === true ? "good" : r.correct === false ? "bad" : "";
+    tr.innerHTML = `
+      <td class="mono">${agent}</td>
+      <td class="mono">${r.as_of}</td>
+      <td>${r.ticker}</td>
+      <td>${r.direction}</td>
+      <td class="mono">${(r.p_up*100).toFixed(1)}%</td>
+      <td class="mono">${r.expected_return_pct.toFixed(2)}%</td>
+      <td class="mono ${r.realized_return_pct >= 0 ? "good" : "bad"}">${r.realized_return_pct.toFixed(2)}%</td>
+      <td class="${cls} mono">${corr}</td>`;
+    tbody.appendChild(tr);
+  });
+  reportEl.classList.remove("hidden");
+}
+</script>
+{% endblock %}
