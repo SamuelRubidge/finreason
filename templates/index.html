@@ -1,0 +1,147 @@
+{% extends "_base.html" %}
+{% block title %}FinReason — Analyze{% endblock %}
+{% block content %}
+<section class="card">
+  <h1>Analyze a ticker</h1>
+  <p class="muted">
+    The agent calls tools to gather price stats, technicals, market-relative
+    performance, and recent news for a given point-in-time, then emits a
+    calibrated short-horizon forecast.
+  </p>
+
+  <form id="analyze-form" class="row" autocomplete="off">
+    <label>Ticker
+      <input id="ticker" value="AAPL" />
+    </label>
+    <label>As of (YYYY-MM-DD)
+      <input id="as_of" placeholder="blank = today" />
+    </label>
+    <label>Horizon (days)
+      <input id="horizon" type="number" value="5" min="1" max="30" />
+    </label>
+    <label aria-hidden="true">&nbsp;
+      <button type="submit">Run forecast</button>
+    </label>
+  </form>
+</section>
+
+<section id="loading" class="card hidden" aria-hidden="true">
+  <h2>Running agent</h2>
+  <div class="skeleton">
+    <div class="skel-bar tall"></div>
+    <div class="skel-bar"></div>
+    <div class="skel-bar short"></div>
+    <div class="skel-bar"></div>
+  </div>
+</section>
+
+<section id="result" class="card hidden" aria-live="polite">
+  <h2>Forecast</h2>
+  <div id="warning" class="warning-banner hidden" role="status"></div>
+  <div id="forecast-grid" class="grid"></div>
+  <h3>Reasoning</h3>
+  <p id="reasoning"></p>
+  <h3>Key factors</h3>
+  <ul id="factors"></ul>
+
+  <h2 class="mt">Trace</h2>
+  <ol id="trace" class="trace"></ol>
+</section>
+
+<section id="error" class="card error hidden" role="alert"></section>
+
+<script>
+const form = document.getElementById("analyze-form");
+const resultEl = document.getElementById("result");
+const loadingEl = document.getElementById("loading");
+const errorEl = document.getElementById("error");
+
+form.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  resultEl.classList.add("hidden");
+  errorEl.classList.add("hidden");
+  loadingEl.classList.remove("hidden");
+  const body = {
+    ticker: document.getElementById("ticker").value,
+    as_of: document.getElementById("as_of").value,
+    horizon_days: parseInt(document.getElementById("horizon").value, 10),
+  };
+  const btn = form.querySelector("button");
+  btn.disabled = true; btn.textContent = "Running…";
+  try {
+    const r = await fetch("/api/analyze", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(body),
+    });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error || "request failed");
+    renderResult(data);
+  } catch (err) {
+    errorEl.textContent = err.message;
+    errorEl.classList.remove("hidden");
+  } finally {
+    loadingEl.classList.add("hidden");
+    btn.disabled = false; btn.textContent = "Run forecast";
+  }
+});
+
+function renderResult(data) {
+  const f = data.forecast;
+  const warning = document.getElementById("warning");
+  warning.classList.add("hidden");
+  warning.innerHTML = "";
+  // Surface degraded-input runs: any tool step whose JSON content has an
+  // error key, or an explicit "insufficient data" key_factor on the
+  // forecast itself. Without this banner an all-fallback forecast
+  // (e.g. as_of outside the cached history) looks identical to a real
+  // near-coin-flip call.
+  const toolErrors = (data.trace || [])
+    .filter(s => s.role === "tool")
+    .map(s => { try { return JSON.parse(s.content); } catch { return null; } })
+    .filter(o => o && o.error);
+  const noData = (f.key_factors || []).some(k => /insufficient data/i.test(k));
+  if (noData || toolErrors.length) {
+    const reasons = [];
+    if (noData) reasons.push("the agent had no usable data at this as_of");
+    if (toolErrors.length) reasons.push(`${toolErrors.length} of ${data.trace.filter(s => s.role==='tool').length} tool call(s) returned an error`);
+    warning.innerHTML = `<strong>Degraded forecast.</strong> ${reasons.join("; ")}. Treat the numbers below with skepticism.`;
+    warning.classList.remove("hidden");
+  }
+  const grid = document.getElementById("forecast-grid");
+  const dirColor = f.direction === "up" ? "good" : f.direction === "down" ? "bad" : "neutral";
+  const erColor = f.expected_return_pct > 0 ? "good" : f.expected_return_pct < 0 ? "bad" : "neutral";
+  grid.innerHTML = `
+    <div class="stat"><div class="k">Ticker</div><div class="v">${f.ticker}</div></div>
+    <div class="stat"><div class="k">Horizon</div><div class="v">${f.horizon_days}d</div></div>
+    <div class="stat"><div class="k">Direction</div><div class="v ${dirColor}">${f.direction}</div></div>
+    <div class="stat"><div class="k">P(up)</div><div class="v">${(f.p_up*100).toFixed(1)}%</div></div>
+    <div class="stat"><div class="k">Expected return</div><div class="v ${erColor}">${f.expected_return_pct.toFixed(2)}%</div></div>
+    <div class="stat"><div class="k">Confidence</div><div class="v">${f.confidence}</div></div>
+  `;
+  document.getElementById("reasoning").textContent = f.reasoning;
+  const factors = document.getElementById("factors");
+  factors.innerHTML = "";
+  (f.key_factors || []).forEach(s => {
+    const li = document.createElement("li");
+    li.textContent = s;
+    factors.appendChild(li);
+  });
+
+  const trace = document.getElementById("trace");
+  trace.innerHTML = "";
+  data.trace.forEach(step => {
+    const li = document.createElement("li");
+    li.className = "trace-step role-" + step.role;
+    const head = document.createElement("div");
+    head.className = "trace-head";
+    head.textContent = step.role + (step.tool_name ? " · " + step.tool_name : "");
+    const body = document.createElement("pre");
+    body.textContent = step.content;
+    li.appendChild(head); li.appendChild(body);
+    trace.appendChild(li);
+  });
+  resultEl.classList.remove("hidden");
+}
+</script>
+{% endblock %}

@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>{% block title %}FinReason{% endblock %}</title>
+  <meta name="color-scheme" content="dark" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    rel="stylesheet"
+    href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600;700&family=Fira+Sans:wght@300;400;500;600;700&display=swap"
+  />
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}" />
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="{{ url_for('index') }}" aria-label="FinReason home">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 3v18h18" />
+          <path d="M7 15l3-4 3 3 5-7" />
+        </svg>
+      </span>
+      <span class="brand-text">
+        <span class="brand-name">FinReason</span>
+        <span class="brand-tagline">multimodal reasoning · text + time-series</span>
+      </span>
+    </a>
+    <nav aria-label="Primary">
+      <a href="{{ url_for('index') }}" {% if request.endpoint == 'index' %}aria-current="page"{% endif %}>Analyze</a>
+      <a href="{{ url_for('evaluate_page') }}" {% if request.endpoint == 'evaluate_page' %}aria-current="page"{% endif %}>Evaluate</a>
+    </nav>
+    <div class="agent-pill" title="Active agent backend">
+      <span class="pulse" aria-hidden="true"></span>
+      <span class="agent-label">{{ agent_label }}</span>
+    </div>
+  </header>
+  <main>
+    {% block content %}{% endblock %}
+  </main>
+  <footer>
+    <span>Point-in-time data discipline · heuristic baseline included for comparison</span>
+  </footer>
+</body>
+</html>
