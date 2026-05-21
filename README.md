@@ -1,177 +1,218 @@
 # FinReason
 
-A small Flask app that runs a tool-using LLM agent to produce a calibrated,
-short-horizon equities forecast — and a backtest-style eval harness that
-scores the agent against a heuristic baseline on randomly sampled
-point-in-time dates.
+A compact Flask app: a tool-using agent produces calibrated short-horizon equity
+forecasts, and a point-in-time eval harness scores those forecasts against
+realized returns and several baselines.
 
-The project is deliberately compact. Its goal is to be a tight demonstration
-of three things the role description asks for:
+Three ideas at the center:
 
-1. **Reasoning + tool use** — an agent that calls a real action surface over
-   data, not a single-shot prompt.
-2. **Multimodal inputs** — the same agent reasons over numerical
-   time-series (price stats, technicals, returns distribution) and text
-   (news headlines).
-3. **Rigorous evaluation** — point-in-time data, a calibrated probabilistic
-   output, Brier score for calibration, hit rate for accuracy, and a
-   signal-weighted Sharpe — with a transparent heuristic baseline running
-   on identical inputs so the comparison is honest.
+1. **Tool use** — the agent calls a fixed action surface over market data; it does
+   not one-shot prices from memory.
+2. **Structured + text inputs** — numeric summaries (price, returns, technicals,
+   relative performance) plus optional news headlines the LLM can fetch.
+3. **Eval-first** — probabilistic `p_up`, Brier score, hit rate, signal-weighted
+   Sharpe, bootstrap CIs, and baselines on the same replay protocol.
 
 ---
 
-## Why these design choices
-
-**Point-in-time discipline.** Every tool takes an explicit `as_of` date and
-slices data strictly to what was knowable at that close. This is the single
-invariant that makes the eval meaningful instead of a lookahead-biased toy.
-It also lets the eval harness *replay* the agent at random historical dates
-with the same code path used live.
-
-**Calibrated probabilistic output.** The agent emits a Pydantic-validated
-`Forecast` containing `p_up ∈ [0, 1]` rather than a bare up/down call. That
-unlocks **Brier score** as a primary metric, which rewards calibration over
-overconfidence — a useful pressure on the prompt.
-
-**A heuristic baseline alongside the LLM, plus sanity baselines.** A
-deterministic rule-based agent (`HeuristicAgent`) uses the *same* tools
-and produces the *same* schema. Every eval also reports two cheap
-controls — `ConstantAgent` (always p_up=0.5; useful for signed-return
-and Sharpe baselines) and `DriftAgent` (empirical up-day rate over the
-lookback) — so a reviewer can see at a glance whether the heuristic
-itself adds signal before asking whether the LLM beats the heuristic.
-This also means the app runs end-to-end without an API key.
-
-**Tools return small structured dicts.** Compact JSON makes the LLM
-function-calling loop cheap, makes traces readable, and means the baseline
-can consume tool outputs the same way the LLM does.
-
-**Bounded agent loop.** The LLM agent has an explicit step budget and a
-fallback neutral forecast if it ever blows it. The eval harness will never
-crash on a single bad run — it just skips it and keeps going.
-
----
-
-## Running it
+## Quick start
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 
-# Optional: copy and edit
-cp .env.example .env
+cp .env.example .env   # optional; see Configuration
 
-python app.py                      # dev server on :8000
+python app.py          # http://localhost:8000
 # or
 gunicorn app:app --bind 0.0.0.0:8000
 ```
 
-Open <http://localhost:8000>. Two pages:
+No API key required: default `demo` mode runs the heuristic agent. Clone,
+install, and use **Analyze** and **Evaluate** without editing config.
 
-- **Analyze** — enter a ticker (and optional `as_of`), see the forecast
-  and the full reasoning + tool-call trace.
-- **Evaluate** — run a backtest-style eval across a set of tickers and
-  see the LLM agent vs. the heuristic baseline side by side.
+```bash
+pytest -q   # offline; synthetic data via conftest
+```
 
-### Modes
+---
 
-The app picks an agent via `AGENT_MODE` (or the request body):
+## What it does
+
+### Analyze (`/`)
+
+Given a ticker and optional `as_of` (ISO date, default today), the active agent:
+
+1. Calls tools that slice data to `as_of` only.
+2. Emits a Pydantic `Forecast`: `p_up`, direction, expected return, confidence,
+   key factors, and reasoning.
+3. Returns a full trace (system prompt, assistant text, tool I/O) for inspection.
+
+### Evaluate (`/evaluate`)
+
+Samples random historical trading dates per ticker (non-overlapping by
+`horizon_days` within each ticker), replays the agent at each date, and scores
+forecasts against realized forward close-to-close returns. Reports primary agent
+metrics plus optional baselines on the **same dates and seed**.
+
+LLM evals scale with `tickers × n_per_ticker` and API latency; heuristic evals
+finish in seconds.
+
+---
+
+## Agents
+
+| Agent | Name | Needs API key | What it uses |
+| --- | --- | --- | --- |
+| `LLMAgent` | `openai:<model>` | Yes | Any subset of tools + `submit_forecast` |
+| `HeuristicAgent` | `heuristic-v0` | No | Price, returns, technicals, market-relative (numeric only) |
+| `DriftAgent` | `drift-empirical` | No | Historical up-day rate over lookback |
+| `ConstantAgent` | `constant-0.50` | No | Ignores inputs; `p_up = 0.5` |
+
+**Baseline comparison.** `HeuristicAgent` shares the numeric tool surface with the
+LLM but does **not** call `get_recent_news`. The LLM may use headlines when it
+chooses to — so “beats heuristic” is not a pure reasoning-over-identical-inputs
+test unless you extend the baseline or disable news in the prompt.
+
+**Sanity controls.** Eval can run `ConstantAgent` and `DriftAgent` alongside the
+primary agent to check whether any model adds signal above trivial predictors.
+
+Select via `AGENT_MODE` or per-request `mode`:
 
 | mode | behavior |
 | --- | --- |
-| `llm` | OpenAI function-calling (requires `OPENAI_API_KEY`) |
-| `heuristic` | deterministic baseline, no network calls beyond market data |
-| `demo` (default) | LLM if a key is set, otherwise heuristic |
-
-This means a reviewer can clone, `pip install`, and run **without ever
-touching a config file** — they will see the full app and a real eval,
-just using the baseline agent.
+| `llm` | OpenAI function-calling; errors if `OPENAI_API_KEY` unset |
+| `heuristic` | Deterministic rules; yfinance only |
+| `constant` | Always `p_up = 0.5` |
+| `drift` | Empirical up-day rate, shrunk toward 0.5 |
+| `demo` (default) | LLM if key present, else heuristic |
 
 ---
 
-## Layout
+## Tools (action surface)
+
+All tools require `ticker` and `as_of` (YYYY-MM-DD). Errors return JSON with
+`error_type` instead of raising into the agent loop.
+
+| Tool | Returns |
+| --- | --- |
+| `get_price_summary` | Last close, SMAs, 60d high/low, distance from high |
+| `get_returns_stats` | Mean/vol/skew, max drawdown over lookback |
+| `get_technical_indicators` | RSI(14), SMA cross, vs moving averages |
+| `get_market_relative` | Ticker vs SPY return and excess return |
+| `get_recent_news` | Headlines with `published <= as_of` (best-effort; see limitations) |
+
+The LLM also has `submit_forecast` (Pydantic schema). Step budget defaults to 6;
+exhaustion yields a neutral fallback forecast so eval never hard-crashes.
+
+---
+
+## Configuration
+
+`.env.example`:
+
+```bash
+OPENAI_API_KEY=
+OPENAI_MODEL=gpt-4o-mini
+AGENT_MODE=demo   # llm | heuristic | constant | drift | demo
+```
+
+`YFINANCE_CACHE_DIR` — optional writable cache path (containers with read-only
+`$HOME` need this).
+
+---
+
+## API
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/`, `/evaluate` | UI |
+| `GET` | `/healthz` | `{ ok, agent }` |
+| `POST` | `/api/analyze` | `{ ticker, as_of?, horizon_days?, mode? }` → forecast + trace |
+| `POST` | `/api/evaluate` | `{ tickers?, n_per_ticker?, horizon_days?, seed?, mode?, include_baseline? }` |
+
+Validation: ticker format, `as_of` not in the future, `as_of` within cached bar
+range (400 with available dates if out of range). User errors are 400 with a
+single `error` string; unexpected failures return 500 with traceback (dev only).
+
+Default eval tickers when omitted: `AAPL`, `MSFT`, `NVDA`.
+
+---
+
+## Project layout
 
 ```
-app.py                      Flask app + JSON API
+app.py                 Flask routes + request validation
 finreason/
-  data.py                   point-in-time-safe yfinance access (cached)
-  tools.py                  the agent's action surface
-  schema.py                 Forecast (Pydantic)
-  agent.py                  LLMAgent, HeuristicAgent, factory
-  eval.py                   backtest-style eval harness
-templates/                  index.html, evaluate.html
-static/style.css            minimal modern UI
-requirements.txt
-Procfile                    gunicorn entrypoint for deploys
+  data.py              Point-in-time yfinance access (@lru_cache per ticker)
+  tools.py             Tool registry + OpenAI specs
+  schema.py            Forecast, AgentResult, EvalReport (Pydantic)
+  agent.py             LLM, heuristic, sanity agents, make_agent()
+  eval.py              Date sampling, scoring, bootstrap CIs
+templates/             Analyze + evaluate pages
+static/style.css
+tests/                 pytest (data, tools behavior via agents, eval math, API)
+.github/workflows/ci.yml
+Procfile               gunicorn, 120s timeout
 ```
 
----
-
-## Eval metrics, briefly
-
-- **hit_rate** — directional accuracy on calls where `|p_up − 0.5| > 0`
-  and the realized return is non-zero (ambiguous flat moves are excluded).
-- **brier** — mean `(p_up − y)²` with `y ∈ {0,1}`, computed over the
-  *same* directional, non-flat subset as hit rate. *Lower is better.*
-  A perfect calibrated oracle scores 0. Agents that always predict
-  `p_up = 0.5` (e.g. `ConstantAgent`) score `null` here by design — the
-  theoretical Brier floor for a constant 0.5 predictor is 0.25, but we
-  only report Brier when the forecast takes a side.
-- **mean_signed_return_pct** — average realized return times the sign of
-  the call. Crude but interpretable.
-- **sharpe_signal** — annualized Sharpe of a strategy that takes position
-  weight `2·p_up − 1 ∈ [-1, 1]` and realizes the horizon return. This
-  rewards *calibration*, not just accuracy — a confident, correct call
-  contributes more than a hedged one. Treat as an eval lens, not a
-  tradable claim. Eval dates are sampled non-overlapping within a ticker
-  (gap ≥ `horizon_days`) so the i.i.d. assumption isn't grossly violated;
-  `std` uses `ddof=1`.
-- **brier_ci / hit_rate_ci** — 95% percentile-bootstrap CIs over scored
-  rows (2k iterations). These exist so that "0.235 vs 0.241" is visibly
-  noise and "0.20 vs 0.24" is visibly signal.
+**Data invariant.** `full_history` downloads once per ticker; tools and agents
+only see rows `<= as_of`. Labels for eval (`realized_forward_return`) use future
+bars the agent never receives.
 
 ---
 
-## Honest limitations
+## Eval metrics
 
-These are the things I would prioritize next if this were a real project,
-and that I would expect a reviewer to push on:
+Scored on directional forecasts only: `|p_up − 0.5| > 0` and realized return
+≠ 0. Flat moves and `p_up = 0.5` are excluded from hit rate and Brier.
 
-- **News point-in-time is best-effort.** `yfinance` returns
-  current-as-of-fetch news; we filter by `published <= as_of` but cannot
-  guarantee no survivorship effects. A production version would index
-  news from a snapshotted source (e.g. an EDGAR or RavenPack feed).
-- **Prices are auto-adjusted.** `yfinance.history(auto_adjust=True)`
-  returns split/dividend-adjusted OHLC computed from *currently-known*
-  factors, not what a trader actually saw at `as_of`. This is
-  price-neutral (no directional bias) but can shift the level of
-  SMA-cross features across major corporate actions.
-- **No transaction costs, no slippage, no borrow.** The Sharpe number is
-  an eval signal, not a backtest of a deployable strategy.
-- **Small sample sizes.** With the LLM agent, N ≈ tens of forecasts per
-  run is realistic from a UI. The eval now reports 95% bootstrap CIs
-  alongside point estimates so this is visible rather than hidden.
-- **Single horizon, US equities only.** Both are trivial to relax — the
-  data layer accepts any yfinance ticker and the eval accepts any horizon.
-- **Prompt is short.** A real research project would iterate on the
-  prompt with the eval as ground truth (this is essentially what the
-  setup here enables).
+| Metric | Definition | Notes |
+| --- | --- | --- |
+| `hit_rate` | Fraction of correct directional calls | Higher is better |
+| `brier` | Mean `(p_up − y)²`, `y ∈ {0,1}` | Lower is better; `null` if no directional rows |
+| `mean_signed_return_pct` | Mean of `(2·p_up − 1) × realized_return` | Uses all rows |
+| `sharpe_signal` | Annualized Sharpe of position weight `2·p_up − 1` | Eval lens, not a tradable backtest |
+| `hit_rate_ci`, `brier_ci` | 95% bootstrap over scored rows | 2000 resamples; separates noise from signal |
+
+Dates are spaced ≥ `horizon_days` apart within a ticker to limit overlapping
+forward windows. `n_failed` and per-row `errors` are surfaced explicitly.
 
 ---
 
-## What I'd build next
+## Design choices (short)
 
-Given another day on this:
+- **Point-in-time replay** — same code path for live analyze and historical eval.
+- **Calibrated `p_up`** — enables Brier; discourages overconfident prompts.
+- **Compact tool JSON** — cheap traces, readable UI, shared schema for LLM and rules.
+- **Fail soft in the loop** — tool errors as dicts; eval skips or records failures.
+- **Runs without OpenAI** — heuristic path exercises the full stack.
 
-1. **Self-consistency over the LLM agent.** Sample N traces, ensemble the
-   `p_up`s, and report the variance — a free calibration improvement and
-   a knob the eval can directly score.
-2. **Distillation target.** With a corpus of LLM traces on
-   diverse point-in-time samples, fine-tune a small model on `(tool
-   outputs) → Forecast` and see how far a 1B-scale model gets toward
-   matching the LLM on Brier — the kind of "efficient training"
-   experiment the role mentions.
-3. **Time-series modality, properly.** Replace the scalar summaries from
-   `get_returns_stats` with a small encoder over the raw returns window,
-   fused with the textual context inside the agent. This is the
-   multimodal direction the role explicitly calls out.
+---
+
+## Limitations
+
+- **News** — `yfinance` serves current news; we filter `published <= as_of` but
+  cannot guarantee true point-in-time archives.
+- **Adjusted prices** — `auto_adjust=True` uses today’s adjustment factors; fine for
+  relative features, wrong for literal historical levels around splits.
+- **No costs** — no fees, slippage, or borrow in Sharpe-style metrics.
+- **Small N in the UI** — use bootstrap CIs; treat point estimates cautiously.
+- **US equities, single horizon** — easy to extend in code; not wired in the UI.
+- **Short LLM prompt** — intended to be iterated against this eval harness.
+
+---
+
+## Next steps (if extended)
+
+1. **Self-consistency** — ensemble multiple LLM traces; score variance vs Brier.
+2. **Distillation** — `(tool outputs) → Forecast` on logged traces; compare to LLM.
+3. **Time-series encoder** — fuse raw return windows with text instead of scalar summaries only.
+4. **News-aware baseline** — simple sentiment or keyword features so LLM vs heuristic is fair.
+
+---
+
+## License
+
+See repository defaults; data via [yfinance](https://github.com/ranaroussi/yfinance)
+(subject to Yahoo terms).
