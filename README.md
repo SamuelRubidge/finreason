@@ -125,3 +125,49 @@ Procfile                    gunicorn entrypoint for deploys
 - **brier_ci / hit_rate_ci** — 95% percentile-bootstrap CIs over scored
   rows (2k iterations). These exist so that "0.235 vs 0.241" is visibly
   noise and "0.20 vs 0.24" is visibly signal.
+
+---
+
+## Honest limitations
+
+These are the things I would prioritize next if this were a real project,
+and that I would expect a reviewer to push on:
+
+- **News point-in-time is best-effort.** `yfinance` returns
+  current-as-of-fetch news; we filter by `published <= as_of` but cannot
+  guarantee no survivorship effects. A production version would index
+  news from a snapshotted source (e.g. an EDGAR or RavenPack feed).
+- **Prices are auto-adjusted.** `yfinance.history(auto_adjust=True)`
+  returns split/dividend-adjusted OHLC computed from *currently-known*
+  factors, not what a trader actually saw at `as_of`. This is
+  price-neutral (no directional bias) but can shift the level of
+  SMA-cross features across major corporate actions.
+- **No transaction costs, no slippage, no borrow.** The Sharpe number is
+  an eval signal, not a backtest of a deployable strategy.
+- **Small sample sizes.** With the LLM agent, N ≈ tens of forecasts per
+  run is realistic from a UI. The eval now reports 95% bootstrap CIs
+  alongside point estimates so this is visible rather than hidden.
+- **Single horizon, US equities only.** Both are trivial to relax — the
+  data layer accepts any yfinance ticker and the eval accepts any horizon.
+- **Prompt is short.** A real research project would iterate on the
+  prompt with the eval as ground truth (this is essentially what the
+  setup here enables).
+
+---
+
+## What I'd build next
+
+Given another day on this:
+
+1. **Self-consistency over the LLM agent.** Sample N traces, ensemble the
+   `p_up`s, and report the variance — a free calibration improvement and
+   a knob the eval can directly score.
+2. **Distillation target.** With a corpus of LLM traces on
+   diverse point-in-time samples, fine-tune a small model on `(tool
+   outputs) → Forecast` and see how far a 1B-scale model gets toward
+   matching the LLM on Brier — the kind of "efficient training"
+   experiment the role mentions.
+3. **Time-series modality, properly.** Replace the scalar summaries from
+   `get_returns_stats` with a small encoder over the raw returns window,
+   fused with the textual context inside the agent. This is the
+   multimodal direction the role explicitly calls out.
